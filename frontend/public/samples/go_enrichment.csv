@@ -1,0 +1,21 @@
+GO_term,p.adjust,Count,GeneRatio
+GO:0006954 inflammatory response,0.00018,42,0.112
+GO:0002376 immune system process,0.00052,38,0.101
+GO:0043066 negative regulation of apoptotic process,0.0011,29,0.077
+GO:0016477 cell migration,0.0018,33,0.088
+GO:0008283 cell proliferation,0.0024,31,0.083
+GO:0007165 signal transduction,0.0036,55,0.147
+GO:0006357 regulation of transcription by RNA polymerase II,0.0052,48,0.128
+GO:0001525 angiogenesis,0.0078,21,0.056
+GO:0030154 cell differentiation,0.0095,26,0.069
+GO:0006096 glycolytic process,0.014,18,0.048
+GO:0006518 peptide metabolic process,0.019,22,0.059
+GO:0042127 regulation of cell proliferation,0.024,27,0.072
+GO:0006886 intracellular protein transport,0.031,19,0.051
+GO:0006468 protein phosphorylation,0.042,36,0.096
+GO:0051246 regulation of protein metabolic process,0.055,24,0.064
+GO:0009611 response to wounding,0.068,16,0.043
+GO:0031098 platelet activation,0.082,14,0.037
+GO:0001667 ameboidal-type cell migration,0.095,20,0.053
+GO:0048518 positive regulation of biological process,0.12,41,0.109
+GO:0006952 defense response,0.15,17,0.045
