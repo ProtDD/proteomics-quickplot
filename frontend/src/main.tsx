@@ -6,11 +6,14 @@ import 'antd/dist/reset.css'
 import 'plotly.js/dist/plotly.css'
 import './index.css'
 import App from './App.tsx'
+import { AuthProvider } from './auth/AuthContext'
 
 createRoot(document.getElementById('root')!).render(
   <ConfigProvider locale={zhCN}>
     <BrowserRouter>
-      <App />
+      <AuthProvider>
+        <App />
+      </AuthProvider>
     </BrowserRouter>
   </ConfigProvider>,
 )

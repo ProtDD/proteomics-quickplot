@@ -93,6 +93,32 @@ export function guessEnrichmentColumns(table: ParsedTable) {
   return { term, pval, count, ratio }
 }
 
+/** 分组表：根据与表达矩阵样本列名的交集猜测样本列，其余列中再猜分组列。 */
+export function guessGroupColumnsForDe(groupTable: ParsedTable, exprSampleNames: string[]) {
+  const norm = (s: string) => String(s).trim()
+  const sampleSet = new Set(exprSampleNames.map(norm))
+  let bestCol: string | undefined
+  let bestHits = 0
+  for (const col of groupTable.columns) {
+    let hits = 0
+    for (const r of groupTable.rows) {
+      const v = r[col]
+      if (v == null || v === '') continue
+      if (sampleSet.has(norm(String(v)))) hits++
+    }
+    if (hits > bestHits) {
+      bestHits = hits
+      bestCol = col
+    }
+  }
+  if (!bestCol || bestHits === 0) return { sampleCol: undefined as string | undefined, groupCol: undefined as string | undefined }
+
+  const rest = groupTable.columns.filter((x) => x !== bestCol)
+  const groupCol =
+    pickFirstMatch(rest, [/^group$/i, /^condition$/i, /^class$/i, /^label$/i, /^treat$/i]) ?? rest[0]
+  return { sampleCol: bestCol, groupCol }
+}
+
 export function guessBoxplotColumns(table: ParsedTable) {
   const { columns: c } = table
   const group = pickFirstMatch(c, [

@@ -1,5 +1,6 @@
 import type { Data, Layout } from 'plotly.js'
 import type { ParsedTable, TableRow } from './tableTypes'
+import { averageLinkageTree } from './hclust'
 import { safeLog10, toNumber } from './numberUtils'
 import { computeRocFromScores, aucTrapezoid, bestYoudenPoint, prepareRocForMetrics } from './roc'
 
@@ -25,7 +26,7 @@ export interface PlotResult {
 const FONT = 'Helvetica, Arial, "Helvetica Neue", sans-serif'
 const TEXT = '#222222'
 const AXIS = '#333333'
-const GRID = '#eeeeee'
+const GRID = '#eceef2'
 
 /** Cell-style categorical (distinct, publication-friendly) */
 const PALETTE = ['#E64B35', '#4DBBD5', '#00A087', '#3C5488', '#F39B7F', '#8491B4', '#91D1C2', '#DC0000']
@@ -33,6 +34,12 @@ const PALETTE = ['#E64B35', '#4DBBD5', '#00A087', '#3C5488', '#F39B7F', '#8491B4
 const VOLCANO_NS = '#c8c8c8'
 const VOLCANO_UP = '#E64B35'
 const VOLCANO_DOWN = '#4DBBD5'
+
+/** 与 r-demo/.../01-deps-volcano-upgrate.R 中 plot_volcano 一致（scale_color_manual） */
+const R01_VOLCANO_UP = '#E64A35'
+const R01_VOLCANO_DN = '#4DBAD4'
+const R01_VOLCANO_NS = '#B3B3B3'
+const R01_REF_LINE = '#7F7F7F'
 
 const axisTitle = (text: string) => ({ text, font: { family: FONT, size: 11, color: TEXT } })
 
@@ -56,14 +63,15 @@ const cellAxis = (zeroline?: boolean): Partial<Layout['xaxis']> => ({
 const baseLayout = (title: string): Partial<Layout> => ({
   title: {
     text: title,
-    font: { family: FONT, size: 13, color: TEXT },
+    font: { family: FONT, size: 14, color: '#1a1a1a' },
     x: 0,
     xanchor: 'left',
+    pad: { t: 2, b: 4 },
   },
   paper_bgcolor: '#ffffff',
   plot_bgcolor: '#ffffff',
   font: { family: FONT, size: 10, color: TEXT },
-  margin: { l: 58, r: 30, t: 58, b: 54 },
+  margin: { l: 56, r: 32, t: 54, b: 50 },
   hovermode: 'closest',
 })
 
@@ -256,6 +264,403 @@ export function buildVolcano(
       ),
       shapes,
     },
+  }
+}
+
+/** 与 01-deps-volcano-upgrate.R::plot_volcano 对齐（Diff_status 着色、dashed 参考线、x∈[-6,6]、Top N 标签）。 */
+export type R01VolcanoMeta = {
+  reference_group: string
+  comparison_group: string
+  classify_use_fdr: boolean
+  min_fc_linear: number
+  classify_p_cutoff: number
+}
+
+export function buildVolcanoR01DepsStyle(
+  table: ParsedTable,
+  labelCol: string,
+  meta: R01VolcanoMeta,
+  topN = 10,
+): PlotResult | null {
+  const fcCol = 'log2FC'
+  const pCol = meta.classify_use_fdr ? 'adjP' : 'pvalue'
+  const fcThresh = Math.log2(meta.min_fc_linear > 0 ? meta.min_fc_linear : 1.5)
+  const pCut = meta.classify_p_cutoff
+  const g1 = meta.reference_group
+  const g2 = meta.comparison_group
+
+  const x: number[] = []
+  const y: number[] = []
+  const labels: string[] = []
+  const colors: string[] = []
+  const rows: TableRow[] = []
+
+  for (const r of table.rows) {
+    const fc = toNumber(r[fcCol])
+    const pv = toNumber(r[pCol])
+    if (fc == null || pv == null || !(pv > 0)) continue
+    const ly = safeLog10(pv)
+    const st = String(r['diff_status'] ?? r['Diff_status'] ?? 'NS')
+      .trim()
+      .toUpperCase()
+    let c = R01_VOLCANO_NS
+    if (st === 'UP') c = R01_VOLCANO_UP
+    else if (st === 'DN') c = R01_VOLCANO_DN
+    x.push(fc)
+    y.push(ly)
+    labels.push(labelCol ? String(r[labelCol] ?? '') : '')
+    colors.push(c)
+    rows.push(r)
+  }
+  if (!x.length) return null
+
+  const pForSort = (r: TableRow) => {
+    const v = toNumber(r[pCol])
+    return v != null && v > 0 ? v : 1
+  }
+  const upRows = rows.filter((r) => String(r['diff_status'] ?? '').trim().toUpperCase() === 'UP')
+  const dnRows = rows.filter((r) => String(r['diff_status'] ?? '').trim().toUpperCase() === 'DN')
+  upRows.sort((a, b) => pForSort(a) - pForSort(b))
+  dnRows.sort((a, b) => pForSort(a) - pForSort(b))
+  const labelRows = [...upRows.slice(0, topN), ...dnRows.slice(0, topN)]
+  const lx: number[] = []
+  const ly: number[] = []
+  const lt: string[] = []
+  for (const r of labelRows) {
+    const fc = toNumber(r[fcCol])
+    const pv = toNumber(r[pCol])
+    if (fc == null || pv == null || !(pv > 0)) continue
+    lx.push(fc)
+    ly.push(safeLog10(pv))
+    lt.push(labelCol ? String(r[labelCol] ?? '') : '')
+  }
+
+  const data: Data[] = [
+    {
+      type: 'scatter',
+      mode: 'markers',
+      x,
+      y,
+      text: labels,
+      marker: { size: 8, color: colors, opacity: 0.7, line: { width: 0 } },
+      hovertemplate: '%{text}<br>log2FC=%{x:.4f}<br>−log10(' + (meta.classify_use_fdr ? 'FDR' : 'P') + ')=%{y:.3f}<extra></extra>',
+    },
+  ]
+  if (lx.length) {
+    data.push({
+      type: 'scatter',
+      mode: 'text',
+      x: lx,
+      y: ly,
+      text: lt,
+      textposition: 'top center',
+      textfont: { family: FONT, size: 11, color: '#000000' },
+      hoverinfo: 'skip',
+      showlegend: false,
+    } as Data)
+  }
+
+  const pLine = safeLog10(pCut)
+  const ymax = Math.max(...y, pLine, ...ly, 0.05) * 1.12
+  const shapes: Layout['shapes'] = [
+    {
+      type: 'line',
+      x0: fcThresh,
+      x1: fcThresh,
+      y0: 0,
+      y1: ymax,
+      line: { dash: 'dash', color: R01_REF_LINE, width: 1 },
+    },
+    {
+      type: 'line',
+      x0: -fcThresh,
+      x1: -fcThresh,
+      y0: 0,
+      y1: ymax,
+      line: { dash: 'dash', color: R01_REF_LINE, width: 1 },
+    },
+    {
+      type: 'line',
+      x0: -6,
+      x1: 6,
+      y0: pLine,
+      y1: pLine,
+      line: { dash: 'dash', color: R01_REF_LINE, width: 1 },
+    },
+  ]
+
+  const yTitle = meta.classify_use_fdr ? '−log10(FDR)' : '−log10(P-value)'
+  const xTitle = `Log2(Fold Change) (${g2}/${g1})`
+
+  return {
+    data,
+    layout: {
+      ...mergeLayout(
+        {
+          ...baseLayout('Volcano Plot'),
+          title: {
+            text: 'Volcano Plot',
+            font: { family: FONT, size: 15, color: '#1a1a1a' },
+            x: 0.5,
+            xanchor: 'center',
+            pad: { t: 4, b: 8 },
+          },
+        },
+        { title: axisTitle(xTitle), range: [-6, 6], dtick: 2, zeroline: true },
+        { title: axisTitle(yTitle), range: [0, ymax], zeroline: false },
+      ),
+      shapes,
+      showlegend: false,
+    },
+  }
+}
+
+const DE_HEATMAP_MAX_ROWS = 400
+
+export type DeHeatmapBuildResult = {
+  plot: PlotResult
+  nCandidates: number
+  nShown: number
+  nSkippedNoExpr: number
+  truncated: boolean
+}
+
+function mean(xs: number[]): number {
+  if (!xs.length) return 0
+  return xs.reduce((a, b) => a + b, 0) / xs.length
+}
+
+function stdSample(xs: number[]): number {
+  if (xs.length < 2) return 1
+  const m = mean(xs)
+  const v = mean(xs.map((x) => (x - m) ** 2))
+  const s = Math.sqrt(v)
+  return s > 1e-9 ? s : 1
+}
+
+/** 差异结果中 UP/DN 蛋白表达热图：行聚类（平均连锁）+ 列 Group 注释条 + Cell 系配色（偏 CNS 附图风格）。 */
+export function buildDeSignificantHeatmap(
+  expr: ParsedTable,
+  featureIdCol: string,
+  de: ParsedTable,
+  sampleOrder: string[],
+  sampleToGroup: Record<string, string>,
+  referenceGroup: string,
+  comparisonGroup: string,
+  maxRows: number = DE_HEATMAP_MAX_ROWS,
+): DeHeatmapBuildResult | null {
+  const idCol = featureIdCol && expr.columns.includes(featureIdCol) ? featureIdCol : expr.columns[0]
+  const idToRow = new Map<string, TableRow>()
+  for (const row of expr.rows) {
+    const id = String(row[idCol] ?? '').trim()
+    if (id) idToRow.set(id, row)
+  }
+
+  type Cand = { id: string; status: string; absLfc: number }
+  const cands: Cand[] = []
+  for (const r of de.rows) {
+    const st = String(r['diff_status'] ?? '').trim().toUpperCase()
+    if (st !== 'UP' && st !== 'DN') continue
+    const id = String(r['protein_id'] ?? '').trim()
+    if (!id) continue
+    const lfc = toNumber(r['log2FC'])
+    const absLfc = lfc != null && Number.isFinite(lfc) ? Math.abs(lfc) : 0
+    cands.push({ id, status: st, absLfc })
+  }
+  if (!cands.length) return null
+
+  cands.sort((a, b) => b.absLfc - a.absLfc)
+  const truncated = cands.length > maxRows
+  const use = cands.slice(0, maxRows)
+
+  const refS = sampleOrder.filter((s) => sampleToGroup[s] === referenceGroup)
+  const cmpS = sampleOrder.filter((s) => sampleToGroup[s] === comparisonGroup)
+  const rest = sampleOrder.filter((s) => !refS.includes(s) && !cmpS.includes(s))
+  const colOrder = [...refS, ...cmpS, ...rest]
+
+  const zMat: number[][] = []
+  const yLabs: string[] = []
+  let nSkipped = 0
+
+  for (const { id, status } of use) {
+    const row = idToRow.get(id)
+    if (!row) {
+      nSkipped++
+      continue
+    }
+    const raw: number[] = []
+    for (const s of colOrder) {
+      raw.push(toNumber(row[s]) ?? NaN)
+    }
+    const logv = raw.map((v) => (Number.isFinite(v) && v >= 0 ? Math.log2(v + 1) : NaN))
+    const finite = logv.filter((x) => Number.isFinite(x))
+    const m = mean(finite.length ? finite : [0])
+    const sd = stdSample(finite.length >= 2 ? finite : [0, 0])
+    const zrow = logv.map((x) => (Number.isFinite(x) ? (x - m) / sd : 0))
+    zMat.push(zrow)
+    yLabs.push(status === 'DN' ? `${id} (DN)` : `${id} (UP)`)
+  }
+
+  if (!zMat.length) return null
+
+  /** 行聚类：在「展示用 z-score 矩阵」上做平均连锁 */
+  let zOrdered = zMat
+  let yOrdered = yLabs
+  if (zMat.length >= 2) {
+    const tree = averageLinkageTree(zMat)
+    zOrdered = tree.leafOrder.map((i) => zMat[i]!)
+    yOrdered = tree.leafOrder.map((i) => yLabs[i]!)
+  }
+
+  const stripVals = colOrder.map((s) => {
+    const g = sampleToGroup[s]
+    if (g === referenceGroup) return 0
+    if (g === comparisonGroup) return 1
+    return 0.5
+  })
+  const zStrip = [stripVals]
+
+  const stripColorscale: [number, string][] = [
+    [0, PALETTE[3]],
+    [0.24, PALETTE[3]],
+    [0.26, '#b8b8b8'],
+    [0.49, '#b8b8b8'],
+    [0.51, '#b8b8b8'],
+    [0.74, '#b8b8b8'],
+    [0.76, PALETTE[0]],
+    [1, PALETTE[0]],
+  ]
+
+  const totalH = Math.min(880, Math.max(356, zOrdered.length * 9 + 180))
+
+  const data: Data[] = [
+    {
+      type: 'heatmap',
+      x: colOrder,
+      y: ['Group'],
+      z: zStrip,
+      xaxis: 'x2',
+      yaxis: 'y2',
+      colorscale: stripColorscale,
+      zmin: 0,
+      zmax: 1,
+      showscale: false,
+      xgap: 0.6,
+      hovertemplate: '%{x}<br>Group: %{customdata}<extra></extra>',
+      customdata: [colOrder.map((s) => String(sampleToGroup[s] ?? 'NA'))],
+    } as Data,
+    {
+      type: 'heatmap',
+      x: colOrder,
+      y: yOrdered,
+      z: zOrdered,
+      xaxis: 'x',
+      yaxis: 'y',
+      colorscale: [
+        [0, '#2166ac'],
+        [0.45, '#92c5de'],
+        [0.5, '#f7f7f7'],
+        [0.55, '#fddbc7'],
+        [1, '#b2182b'],
+      ],
+      zmid: 0,
+      xgap: 0.6,
+      ygap: 0.6,
+      hovertemplate: '%{y}<br>%{x}<br>Row z-score=%{z:.2f}<extra></extra>',
+      colorbar: {
+        title: { text: 'Row z-score', font: { family: FONT, size: 10, color: TEXT } },
+        tickfont: { family: FONT, size: 9, color: TEXT },
+        len: 0.72,
+        y: 0.45,
+        yanchor: 'middle',
+        outlinewidth: 0,
+      },
+    } as Data,
+  ]
+
+  const layout: Partial<Layout> = {
+    title: {
+      text: 'UP / DN expression heatmap (average linkage · row z-score)',
+      font: { family: FONT, size: 13, color: '#1a1a1a' },
+      x: 0,
+      xanchor: 'left',
+      pad: { t: 4, b: 2 },
+    },
+    paper_bgcolor: '#ffffff',
+    plot_bgcolor: '#ffffff',
+    font: { family: FONT, size: 10, color: TEXT },
+    margin: { l: 132, r: 100, t: 58, b: Math.min(150, 52 + colOrder.length * 1.8) },
+    height: totalH,
+    showlegend: false,
+    xaxis: {
+      domain: [0.02, 0.98],
+      anchor: 'y',
+      title: axisTitle('Sample'),
+      showgrid: false,
+      zeroline: false,
+      tickangle: colOrder.length > 24 ? -50 : -38,
+      automargin: true,
+      linecolor: AXIS,
+      linewidth: 1,
+      mirror: false,
+      ticks: 'outside',
+      tickfont: { family: FONT, size: 9, color: TEXT },
+    },
+    yaxis: {
+      domain: [0, 0.86],
+      anchor: 'x',
+      title: axisTitle('Protein (clustered)'),
+      autorange: 'reversed',
+      showgrid: false,
+      zeroline: false,
+      automargin: true,
+      tickfont: { family: FONT, size: Math.max(6, Math.min(9, 110 / Math.sqrt(yOrdered.length + 1))), color: TEXT },
+      linecolor: AXIS,
+      linewidth: 1,
+      ticks: 'outside',
+    },
+    xaxis2: {
+      domain: [0.02, 0.98],
+      anchor: 'y2',
+      matches: 'x',
+      showticklabels: false,
+      showgrid: false,
+      zeroline: false,
+      fixedrange: true,
+    },
+    yaxis2: {
+      domain: [0.88, 0.995],
+      anchor: 'x2',
+      fixedrange: true,
+      showgrid: false,
+      zeroline: false,
+      tickmode: 'array',
+      tickvals: ['Group'],
+      ticktext: ['Group'],
+      tickfont: { family: FONT, size: 10, color: TEXT },
+      side: 'right',
+    },
+    annotations: [
+      {
+        x: 0.02,
+        y: 0.995,
+        xref: 'paper',
+        yref: 'paper',
+        xanchor: 'left',
+        yanchor: 'bottom',
+        text: `Top strip = Group (${referenceGroup} / ${comparisonGroup}); heatmap rows = average linkage order`,
+        showarrow: false,
+        font: { family: FONT, size: 10, color: TEXT },
+      },
+    ],
+  }
+
+  return {
+    plot: { data, layout },
+    nCandidates: cands.length,
+    nShown: zMat.length,
+    nSkippedNoExpr: nSkipped,
+    truncated,
   }
 }
 

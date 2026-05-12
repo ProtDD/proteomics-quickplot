@@ -20,7 +20,7 @@ import {
   Upload,
   message,
 } from 'antd'
-import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Plot } from '../lib/plotlyComponent'
 import {
   guessBoxplotColumns,
@@ -65,7 +65,20 @@ const CHART_OPTIONS: { value: QuickChartKind; label: string; group: string }[] =
 
 const MAX_PREVIEW = 12
 const SAMPLE_PREVIEW_ROWS = 6
-const PLOT_AREA_HEIGHT = 520
+/** 图表外壳：随视口高度在区间内变化，兼顾大屏与笔记本 */
+const PLOT_SHELL_HEIGHT = 'min(840px, max(360px, 58vh))'
+/** 最大宽度：宽屏上 PCA/散点不致过扁；与高度搭配更接近期刊附图比例 */
+const PLOT_SHELL_MAX_WIDTH = 680
+/** 富集气泡/柱形、ROC 等横向标签多，壳体放宽 */
+const PLOT_SHELL_MAX_WIDTH_WIDE = 960
+
+function plotShellMaxWidthForKind(chartKind: QuickChartKind): number {
+  if (chartKind === 'enrichment_bubble' || chartKind === 'enrichment_bar' || chartKind === 'roc_score') {
+    return PLOT_SHELL_MAX_WIDTH_WIDE
+  }
+  return PLOT_SHELL_MAX_WIDTH
+}
+const PLOT_MEASURE_DEBOUNCE_MS = 64
 const WARN_BYTES = 12 * 1024 * 1024
 
 type PlotBoundaryProps = {
@@ -111,6 +124,9 @@ export default function QuickPlotPage() {
   const [plotInstanceKey, setPlotInstanceKey] = useState(0)
   const plotMountTimersRef = useRef<number[]>([])
   const plotlyGdRef = useRef<HTMLElement | null>(null)
+  const plotPanelRef = useRef<HTMLDivElement>(null)
+  const [plotPanelPx, setPlotPanelPx] = useState<{ w: number; h: number } | null>(null)
+  const plotResizeDebounceRef = useRef<number>(0)
   const [plotlyExportReady, setPlotlyExportReady] = useState(false)
   const [exportBusy, setExportBusy] = useState<'png' | 'pdf' | 'tiff' | null>(null)
   const [kind, setKind] = useState<QuickChartKind>('volcano')
@@ -179,11 +195,6 @@ export default function QuickPlotPage() {
   }
 
   useEffect(() => () => clearPlotMountTimers(), [])
-
-  useEffect(() => {
-    setPlotlyExportReady(false)
-    plotlyGdRef.current = null
-  }, [plotInstanceKey])
 
   const runPlotExport = useCallback(
     async (format: 'png' | 'pdf' | 'tiff') => {
@@ -275,6 +286,65 @@ export default function QuickPlotPage() {
     boxGroup,
     boxValue,
   ])
+
+  const plotLayoutLive = useMemo(() => {
+    if (!plot) return null
+    const w = plotPanelPx?.w
+    const h = plotPanelPx?.h
+    if (w != null && h != null && w >= 120 && h >= 120) {
+      return {
+        ...plot.layout,
+        width: w,
+        height: h,
+        autosize: false,
+      }
+    }
+    return {
+      ...plot.layout,
+      autosize: true,
+    }
+  }, [plot, plotPanelPx])
+
+  const plotShellMaxPx = useMemo(() => plotShellMaxWidthForKind(kind), [kind])
+
+  useEffect(() => {
+    setPlotlyExportReady(false)
+    plotlyGdRef.current = null
+  }, [plotInstanceKey])
+
+  useLayoutEffect(() => {
+    if (!plot || !plotDomReady || sampleAwaitingDraw) {
+      setPlotPanelPx(null)
+      return
+    }
+    const el = plotPanelRef.current
+    if (!el) return
+
+    const readSize = () => {
+      const w = Math.floor(el.clientWidth)
+      const h = Math.floor(el.clientHeight)
+      if (w < 120 || h < 120) return
+      setPlotPanelPx((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }))
+    }
+
+    const debounced = () => {
+      window.clearTimeout(plotResizeDebounceRef.current)
+      plotResizeDebounceRef.current = window.setTimeout(() => {
+        requestAnimationFrame(readSize)
+      }, PLOT_MEASURE_DEBOUNCE_MS)
+    }
+
+    readSize()
+    const ro = new ResizeObserver(debounced)
+    ro.observe(el)
+    window.addEventListener('resize', debounced)
+
+    return () => {
+      window.clearTimeout(plotResizeDebounceRef.current)
+      window.removeEventListener('resize', debounced)
+      ro.disconnect()
+    }
+  }, [plot, plotDomReady, sampleAwaitingDraw, plotInstanceKey])
 
   const loadSample = async (meta: SampleDatasetMeta) => {
     setParsing(true)
@@ -679,67 +749,107 @@ export default function QuickPlotPage() {
           <div style={{ textAlign: 'center', padding: '48px 0' }}>
             <Spin tip="正在渲染图表…" />
           </div>
-        ) : plot ? (
+        ) : plot && plotLayoutLive ? (
           <PlotBoundary resetKey={plotInstanceKey}>
-            <Space
-              wrap
-              align="center"
-              style={{
-                marginBottom: 8,
-                width: '100%',
-                justifyContent: 'flex-end',
-              }}
-            >
-              <Text type="secondary">下载图片（2× 分辨率）</Text>
-              <Button
-                size="small"
-                disabled={!plotlyExportReady}
-                loading={exportBusy === 'png'}
-                onClick={() => void runPlotExport('png')}
-              >
-                PNG
-              </Button>
-              <Button
-                size="small"
-                disabled={!plotlyExportReady}
-                loading={exportBusy === 'tiff'}
-                onClick={() => void runPlotExport('tiff')}
-              >
-                TIFF
-              </Button>
-              <Button
-                size="small"
-                disabled={!plotlyExportReady}
-                loading={exportBusy === 'pdf'}
-                onClick={() => void runPlotExport('pdf')}
-              >
-                PDF
-              </Button>
-            </Space>
             <div
               style={{
-                width: '100%',
-                height: PLOT_AREA_HEIGHT,
-                minHeight: PLOT_AREA_HEIGHT,
-                position: 'relative',
+                width: `min(100%, ${plotShellMaxPx}px)`,
+                maxWidth: plotShellMaxPx,
+                marginLeft: 'auto',
+                marginRight: 'auto',
+                borderRadius: 14,
+                background: 'linear-gradient(180deg, #f8f9fb 0%, #f0f2f5 100%)',
+                border: '1px solid rgba(0,0,0,0.06)',
+                boxShadow: '0 2px 12px rgba(0,0,0,0.06), inset 0 1px 0 rgba(255,255,255,0.9)',
+                padding: 10,
+                boxSizing: 'border-box',
               }}
             >
-              <Plot
-                key={plotInstanceKey}
-                data={plot.data}
-                layout={{
-                  ...plot.layout,
-                  autosize: true,
-                  height: PLOT_AREA_HEIGHT,
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'flex-end',
+                  gap: 8,
+                  padding: '4px 6px 12px',
+                  borderBottom: '1px solid rgba(0,0,0,0.05)',
+                  marginBottom: 8,
                 }}
-                config={{ responsive: true, displayModeBar: true, toImageButtonOptions: { format: 'png', scale: 2 } }}
-                style={{ width: '100%', height: '100%' }}
-                useResizeHandler
-                onInitialized={(_figure, gd) => {
-                  plotlyGdRef.current = gd
-                  setPlotlyExportReady(true)
+              >
+                <Text type="secondary" style={{ marginRight: 'auto', fontSize: 12, letterSpacing: 0.2 }}>
+                  图表区域随窗口自适应
+                </Text>
+                <Button
+                  size="small"
+                  disabled={!plotlyExportReady}
+                  loading={exportBusy === 'png'}
+                  icon={<DownloadOutlined />}
+                  onClick={() => void runPlotExport('png')}
+                >
+                  PNG
+                </Button>
+                <Button
+                  size="small"
+                  disabled={!plotlyExportReady}
+                  loading={exportBusy === 'tiff'}
+                  icon={<DownloadOutlined />}
+                  onClick={() => void runPlotExport('tiff')}
+                >
+                  TIFF
+                </Button>
+                <Button
+                  size="small"
+                  disabled={!plotlyExportReady}
+                  loading={exportBusy === 'pdf'}
+                  icon={<DownloadOutlined />}
+                  onClick={() => void runPlotExport('pdf')}
+                >
+                  PDF
+                </Button>
+              </div>
+              <div
+                style={{
+                  width: '100%',
+                  height: PLOT_SHELL_HEIGHT,
+                  minHeight: 360,
+                  borderRadius: 10,
+                  background: '#ffffff',
+                  boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.04)',
+                  overflow: 'hidden',
+                  position: 'relative',
                 }}
-              />
+              >
+                <div
+                  ref={plotPanelRef}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    minHeight: 0,
+                  }}
+                >
+                  <Plot
+                    key={plotInstanceKey}
+                    data={plot.data}
+                    layout={plotLayoutLive}
+                    config={{
+                      responsive: true,
+                      displayModeBar: true,
+                      displaylogo: false,
+                      modeBarButtonsToRemove: ['lasso2d', 'select2d'],
+                      toImageButtonOptions: { format: 'png', scale: 2 },
+                    }}
+                    style={{ width: '100%', height: '100%' }}
+                    useResizeHandler
+                    onInitialized={(_figure, gd) => {
+                      plotlyGdRef.current = gd
+                      setPlotlyExportReady(true)
+                    }}
+                  />
+                </div>
+              </div>
             </div>
           </PlotBoundary>
         ) : (
